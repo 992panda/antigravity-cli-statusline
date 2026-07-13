@@ -1,0 +1,8 @@
+{
+  "ui": {
+    "status_line": {
+      "type": "command",
+      "command": "python3 /path/to/your/cloned/repository/statusline_chat.py"
+    }
+  }
+}
