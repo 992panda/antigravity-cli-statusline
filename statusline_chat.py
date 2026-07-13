@@ -1,21 +1,71 @@
 import sys
 import json
-import os
 import shutil
+from typing import Dict, Any, Tuple
 
-# ANSI Color Utilities
-def color_text(text, color_code):
-    return f"\033[{color_code}m{text}\033[0m"
+# Configuration Constants (Visual Layout Thresholds)
+WIDE_SCREEN_MIN = 120
+MEDIUM_SCREEN_MIN = 95
+COMPACT_SCREEN_MIN = 80
 
-def get_color_for_percentage(pct, invert=False):
+# ANSI Escape Sequences for Color styling
+COLOR_RESET = "\033[0m"
+COLOR_GREEN = "32"
+COLOR_YELLOW = "1;33"
+COLOR_RED = "1;31"
+
+def color_text(text: str, color_code: str) -> str:
+    return f"\033[{color_code}m{text}{COLOR_RESET}"
+
+def get_color_by_percentage(pct: float, invert: bool = False) -> str:
     # Standard: low is green, high is red (for context usage)
     # Invert: low is red, high is green (for remaining quota)
-    val = 100 - pct if invert else pct
-    if val >= 90:
-        return "1;31"  # Bold Red
-    elif val >= 70:
-        return "1;33"  # Bold Yellow
-    return "32"        # Dim Green
+    val = 100.0 - pct if invert else pct
+    if val >= 90.0:
+        return COLOR_RED
+    elif val >= 70.0:
+        return COLOR_YELLOW
+    return COLOR_GREEN
+
+def format_tokens(tokens: int, compact: bool) -> str:
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}M" if not compact else f"{int(round(tokens / 1_000_000))}M"
+    elif tokens >= 1_000:
+        return f"{tokens / 1_000:.1f}k" if not compact else f"{int(round(tokens / 1_000))}k"
+    return str(tokens)
+
+def build_bar(pct: float, width: int, color_invert: bool = False) -> Tuple[str, str]:
+    filled_count = int(round(pct * width / 100.0))
+    filled_count = max(0, min(width, filled_count))
+    bar_chars = "■" * filled_count + "□" * (width - filled_count)
+    color = get_color_by_percentage(pct, invert=color_invert)
+    return color_text(bar_chars, color), bar_chars
+
+def get_layout_rules(cols: int) -> Dict[str, Any]:
+    if cols >= WIDE_SCREEN_MIN:
+        return {
+            "bar_width": 8, "ctx_label": "Context", "q_label": "5h Quota", "wk_label": "Wk Quota",
+            "show_quota": True, "show_wk": True, "show_tkn_suffix": True, "show_tkn_counts": True,
+            "decimal_places": 1, "compact_padding": False, "sep": "  │  "
+        }
+    elif cols >= MEDIUM_SCREEN_MIN:
+        return {
+            "bar_width": 4, "ctx_label": "Ctx", "q_label": "5h", "wk_label": "Wk",
+            "show_quota": True, "show_wk": True, "show_tkn_suffix": False, "show_tkn_counts": True,
+            "decimal_places": 1, "compact_padding": False, "sep": " │ "
+        }
+    elif cols >= COMPACT_SCREEN_MIN:
+        return {
+            "bar_width": 3, "ctx_label": "C", "q_label": "5h", "wk_label": "Wk",
+            "show_quota": True, "show_wk": True, "show_tkn_counts": False, "show_tkn_suffix": False,
+            "decimal_places": 0, "compact_padding": True, "sep": " │ "
+        }
+    else:
+        return {
+            "bar_width": 3, "ctx_label": "C", "q_label": "5h", "wk_label": "Wk",
+            "show_quota": True, "show_wk": False, "show_tkn_counts": False, "show_tkn_suffix": False,
+            "decimal_places": 0, "compact_padding": True, "sep": " │ "
+        }
 
 def main():
     try:
@@ -51,87 +101,36 @@ def main():
                 model_name = "Gemini 3.5"
         right_part = model_name
         
-        # Determine bar width, labels, and visibilities based on terminal width
-        if cols >= 120:
-            bar_width = 8
-            ctx_label = "Context"
-            q_label = "5h Quota"
-            wk_label = "Wk Quota"
-            show_quota = True
-            show_wk = True
-            show_tkn_suffix = True
-            show_tkn_counts = True
-            decimal_places = 1
-            compact_padding = False
-            sep = "  │  "
-        elif cols >= 95:
-            bar_width = 4
-            ctx_label = "Ctx"
-            q_label = "5h"
-            wk_label = "Wk"
-            show_quota = True
-            show_wk = True
-            show_tkn_suffix = False
-            show_tkn_counts = True
-            decimal_places = 1
-            compact_padding = False
-            sep = " │ "
-        elif cols >= 80:
-            bar_width = 3
-            ctx_label = "C"
-            q_label = "5h"
-            wk_label = "Wk"
-            show_quota = True
-            show_wk = True
-            show_tkn_counts = False
-            show_tkn_suffix = False
-            decimal_places = 0
-            compact_padding = True
-            sep = " │ "
-        else:
-            bar_width = 3
-            ctx_label = "C"
-            q_label = "5h"
-            wk_label = "Wk"
-            show_quota = True
-            show_wk = False
-            show_tkn_counts = False
-            show_tkn_suffix = False
-            decimal_places = 0
-            compact_padding = True
-            sep = " │ "
+        # Retrieve layout configuration rules based on width
+        rules = get_layout_rules(cols)
+        bar_width = rules["bar_width"]
+        ctx_label = rules["ctx_label"]
+        q_label = rules["q_label"]
+        wk_label = rules["wk_label"]
+        show_quota = rules["show_quota"]
+        show_wk = rules["show_wk"]
+        show_tkn_suffix = rules["show_tkn_suffix"]
+        show_tkn_counts = rules["show_tkn_counts"]
+        decimal_places = rules["decimal_places"]
+        compact_padding = rules["compact_padding"]
+        sep = rules["sep"]
             
         # 3. Context usage progress bar and tokens
         context_window = state.get("context_window", {})
-        used_pct = context_window.get("used_percentage", 0)
+        used_pct = context_window.get("used_percentage", 0.0)
         used_tokens = context_window.get("total_input_tokens", 0)
         limit_tokens = context_window.get("context_window_size", 1_048_576)
         
         # Handle fractional ratios if they are passed instead of percentages
-        if 0 < used_pct <= 1.0:
+        if 0.0 < used_pct <= 1.0:
             used_pct = used_pct * 100.0
         used_pct = round(used_pct, 1)
         
-        # Context usage bar
-        c_filled = int(round(used_pct * bar_width / 100.0))
-        c_filled = max(0, min(bar_width, c_filled))
-        c_bar = "■" * c_filled + "□" * (bar_width - c_filled)
+        # Build Context Bar
+        c_bar_colored, c_bar = build_bar(used_pct, bar_width, color_invert=False)
         
-        # Colorize context based on usage percentage
-        c_color = get_color_for_percentage(used_pct)
-        c_bar_colored = color_text(c_bar, c_color)
-        
-        # Helper to format token values (e.g. 162.7k or 1.0M)
-        def format_tokens(t):
-            if t >= 1_000_000:
-                return f"{t / 1_000_000:.1f}M" if bar_width > 4 else f"{int(round(t / 1_000_000))}M"
-            elif t >= 1_000:
-                return f"{t / 1_000:.1f}k" if bar_width > 4 else f"{int(round(t / 1_000))}k"
-            else:
-                return str(t)
-        
-        used_str = format_tokens(used_tokens)
-        limit_str = format_tokens(limit_tokens)
+        used_str = format_tokens(used_tokens, compact=(bar_width <= 4))
+        limit_str = format_tokens(limit_tokens, compact=(bar_width <= 4))
         
         if show_tkn_counts:
             tkn_suffix = " tkn" if show_tkn_suffix else ""
@@ -139,18 +138,15 @@ def main():
         else:
             tkn_info = ""
             
-        if decimal_places == 0:
-            pct_str = f"{used_pct:.0f}%"
-            if compact_padding:
-                context_str = f"{ctx_label}:[{c_bar_colored}]{pct_str:>3}{tkn_info}"
-                vis_context_len = len(f"{ctx_label}:[{c_bar}]{pct_str:>3}{tkn_info}")
-            else:
-                context_str = f"{ctx_label}: [{c_bar_colored}] {pct_str:>4}{tkn_info}"
-                vis_context_len = len(f"{ctx_label}: [{c_bar}] {pct_str:>4}{tkn_info}")
+        pct_width = 4 if decimal_places == 0 else 5
+        pct_str = f"{used_pct:.0f}%" if decimal_places == 0 else f"{used_pct:.1f}%"
+        
+        if compact_padding:
+            context_str = f"{ctx_label}:[{c_bar_colored}]{pct_str:>3}{tkn_info}"
+            vis_context_len = len(f"{ctx_label}:[{c_bar}]{pct_str:>3}{tkn_info}")
         else:
-            pct_str = f"{used_pct:.1f}%"
-            context_str = f"{ctx_label}: [{c_bar_colored}] {pct_str:>5}{tkn_info}"
-            vis_context_len = len(f"{ctx_label}: [{c_bar}] {pct_str:>5}{tkn_info}")
+            context_str = f"{ctx_label}: [{c_bar_colored}] {pct_str:>{pct_width}}{tkn_info}"
+            vis_context_len = len(f"{ctx_label}: [{c_bar}] {pct_str:>{pct_width}}{tkn_info}")
         
         quota = state.get("quota", {})
         
@@ -162,25 +158,15 @@ def main():
         vis_quota_len = 0
         if rem_frac is not None and show_quota:
             rem_pct = round(rem_frac * 100.0, 1)
-            q_filled = int(round(rem_frac * bar_width))
-            q_filled = max(0, min(bar_width, q_filled))
-            q_bar = "■" * q_filled + "□" * (bar_width - q_filled)
+            q_bar_colored, q_bar = build_bar(rem_pct, bar_width, color_invert=True)
             
-            q_color = get_color_for_percentage(rem_pct, invert=True)
-            q_bar_colored = color_text(q_bar, q_color)
-            
-            if decimal_places == 0:
-                q_pct_str = f"{rem_pct:.0f}%"
-                if compact_padding:
-                    quota_str = f"{q_label}:[{q_bar_colored}]{q_pct_str:>3}"
-                    vis_quota_len = len(f"{q_label}:[{q_bar}]{q_pct_str:>3}")
-                else:
-                    quota_str = f"{q_label}: [{q_bar_colored}] {q_pct_str:>4}"
-                    vis_quota_len = len(f"{q_label}: [{q_bar}] {q_pct_str:>4}")
+            q_pct_str = f"{rem_pct:.0f}%" if decimal_places == 0 else f"{rem_pct:.1f}%"
+            if compact_padding:
+                quota_str = f"{q_label}:[{q_bar_colored}]{q_pct_str:>3}"
+                vis_quota_len = len(f"{q_label}:[{q_bar}]{q_pct_str:>3}")
             else:
-                q_pct_str = f"{rem_pct:.1f}%"
-                quota_str = f"{q_label}: [{q_bar_colored}] {q_pct_str:>5}"
-                vis_quota_len = len(f"{q_label}: [{q_bar}] {q_pct_str:>5}")
+                quota_str = f"{q_label}: [{q_bar_colored}] {q_pct_str:>{pct_width}}"
+                vis_quota_len = len(f"{q_label}: [{q_bar}] {q_pct_str:>{pct_width}}")
 
         # 5. Weekly quota remaining progress bar
         gemini_wk = quota.get("gemini-weekly", {})
@@ -190,25 +176,15 @@ def main():
         vis_wk_len = 0
         if rem_wk is not None and show_wk:
             rem_wk_pct = round(rem_wk * 100.0, 1)
-            wk_filled = int(round(rem_wk * bar_width))
-            wk_filled = max(0, min(bar_width, wk_filled))
-            wk_bar = "■" * wk_filled + "□" * (bar_width - wk_filled)
+            wk_bar_colored, wk_bar = build_bar(rem_wk_pct, bar_width, color_invert=True)
             
-            wk_color = get_color_for_percentage(rem_wk_pct, invert=True)
-            wk_bar_colored = color_text(wk_bar, wk_color)
-            
-            if decimal_places == 0:
-                wk_pct_str = f"{rem_wk_pct:.0f}%"
-                if compact_padding:
-                    wk_str = f"{wk_label}:[{wk_bar_colored}]{wk_pct_str:>3}"
-                    vis_wk_len = len(f"{wk_label}:[{wk_bar}]{wk_pct_str:>3}")
-                else:
-                    wk_str = f"{wk_label}: [{wk_bar_colored}] {wk_pct_str:>4}"
-                    vis_wk_len = len(f"{wk_label}: [{wk_bar}] {wk_pct_str:>4}")
+            wk_pct_str = f"{rem_wk_pct:.0f}%" if decimal_places == 0 else f"{rem_wk_pct:.1f}%"
+            if compact_padding:
+                wk_str = f"{wk_label}:[{wk_bar_colored}]{wk_pct_str:>3}"
+                vis_wk_len = len(f"{wk_label}:[{wk_bar}]{wk_pct_str:>3}")
             else:
-                wk_pct_str = f"{rem_wk_pct:.1f}%"
-                wk_str = f"{wk_label}: [{wk_bar_colored}] {wk_pct_str:>5}"
-                vis_wk_len = len(f"{wk_label}: [{wk_bar}] {wk_pct_str:>5}")
+                wk_str = f"{wk_label}: [{wk_bar_colored}] {wk_pct_str:>{pct_width}}"
+                vis_wk_len = len(f"{wk_label}: [{wk_bar}] {wk_pct_str:>{pct_width}}")
 
         # Combine middle elements dynamically (metrics + model name)
         middle_parts = [context_str]
@@ -240,10 +216,10 @@ def main():
             # Fallback if the terminal is too narrow
             status_line = f"{left_part}{sep}{middle_part}"
                 
-        print(status_line)
+        print(status_line, flush=True)
     except Exception:
         # Fallback to default look if something breaks
-        print("? for shortcuts  │  Gemini")
+        print("? for shortcuts  │  Gemini", flush=True)
 
 if __name__ == "__main__":
     main()
